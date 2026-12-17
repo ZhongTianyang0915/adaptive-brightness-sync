@@ -6,8 +6,87 @@ $config=Join-Path $root 'profiles.json'
 $startup=Join-Path ([Environment]::GetFolderPath('Startup')) 'Adaptive Brightness Sync.lnk'
 $showFile=Join-Path $root 'show'
 $trayPath=@("$env:LOCALAPPDATA\Programs\twinkle-tray\Twinkle Tray.exe","$env:ProgramFiles\Twinkle Tray\Twinkle Tray.exe",$env:TWINKLE_TRAY_PATH) | Where-Object {$_ -and (Test-Path -LiteralPath $_)} | Select-Object -First 1
+function Initialize-Direct {
+ if ('DesktopDdc' -as [type]){return}
+ Add-Type @"
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+public static class DesktopDdc {
+ [StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode)] struct Info {
+   public int size;public int x,y,r,b,wx,wy,wr,wb,flags;
+   [MarshalAs(UnmanagedType.ByValTStr,SizeConst=32)] public string device;
+ }
+ [StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode)] struct Device {
+   public int size;
+   [MarshalAs(UnmanagedType.ByValTStr,SizeConst=32)] public string name;
+   [MarshalAs(UnmanagedType.ByValTStr,SizeConst=128)] public string model;
+   public int flags;
+   [MarshalAs(UnmanagedType.ByValTStr,SizeConst=128)] public string id;
+   [MarshalAs(UnmanagedType.ByValTStr,SizeConst=128)] public string key;
+ }
+ [StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode)] struct Physical {
+   public IntPtr handle;
+   [MarshalAs(UnmanagedType.ByValTStr,SizeConst=128)] public string caption;
+ }
+ public sealed class Display { public string ID,Name; public int Level,Raw,Max; }
+ delegate bool Callback(IntPtr m,IntPtr dc,IntPtr rect,IntPtr p);
+ [DllImport("user32.dll")]static extern bool EnumDisplayMonitors(IntPtr a,IntPtr b,Callback callback,IntPtr d);
+ [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern bool GetMonitorInfo(IntPtr m,ref Info info);
+ [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern bool EnumDisplayDevices(string name,uint index,ref Device device,uint flags);
+ [DllImport("dxva2.dll")]static extern bool GetNumberOfPhysicalMonitorsFromHMONITOR(IntPtr m,out uint count);
+ [DllImport("dxva2.dll")]static extern bool GetPhysicalMonitorsFromHMONITOR(IntPtr m,uint count,[Out] Physical[] data);
+ [DllImport("dxva2.dll")]static extern bool DestroyPhysicalMonitors(uint count,Physical[] data);
+ [DllImport("dxva2.dll")]static extern bool GetVCPFeatureAndVCPFeatureReply(IntPtr h,byte code,IntPtr type,out uint current,out uint max);
+ [DllImport("dxva2.dll")]static extern bool SetVCPFeature(IntPtr h,byte code,uint value);
+ public static Display[] Query(string target,int value,bool raw){
+   var result=new List<Display>();bool written=false;
+   EnumDisplayMonitors(IntPtr.Zero,IntPtr.Zero,delegate(IntPtr m,IntPtr dc,IntPtr rect,IntPtr user){
+     var info=new Info();info.size=Marshal.SizeOf(info);
+     uint count;
+     if(!GetMonitorInfo(m,ref info)||!GetNumberOfPhysicalMonitorsFromHMONITOR(m,out count)||count!=1)return true;
+     var dev=new Device();dev.size=Marshal.SizeOf(dev);
+     if(!EnumDisplayDevices(info.device,0,ref dev,1))return true;
+     var parts=(dev.id??"").Split('#');
+     if(parts.Length<4||String.IsNullOrEmpty(parts[2]))return true;
+     string id=parts[2].ToUpperInvariant();
+     if(!String.IsNullOrEmpty(target)&&!String.Equals(id,target,StringComparison.OrdinalIgnoreCase))return true;
+     Physical[] data=new Physical[count];
+     if(!GetPhysicalMonitorsFromHMONITOR(m,count,data))return true;
+     try{
+       uint level,max;
+       if(!GetVCPFeatureAndVCPFeatureReply(data[0].handle,0x10,IntPtr.Zero,out level,out max)||max==0||max>65535||level>max)return true;
+       if(!String.IsNullOrEmpty(target)){
+         int n=raw?value:(int)Math.Round(value*max/100.0,MidpointRounding.AwayFromZero);
+         if(n>=0&&n<=max&&SetVCPFeature(data[0].handle,0x10,(uint)n))written=true;
+         return false;
+       }
+       result.Add(new Display{ID=id,Name=parts[1]+" · "+dev.model,Raw=(int)level,Max=(int)max,Level=(int)Math.Round(100.0*level/max,MidpointRounding.AwayFromZero)});
+     }finally{DestroyPhysicalMonitors(count,data);}
+     return true;
+   },IntPtr.Zero);
+   if(!String.IsNullOrEmpty(target)&&!written)throw new InvalidOperationException("DDC/CI write failed. Check the monitor and cable.");
+   return result.ToArray();
+ }
+}
+"@
+}
+function Get-Displays {
+ if($script:driver -eq 'Twinkle'){Read-Monitors (Invoke-Tray '--List')}
+ else{Initialize-Direct;[DesktopDdc]::Query('',0,$false)}
+}
+function Set-Level($m,$value) {
+ if($script:driver -eq 'Twinkle'){[void](Invoke-Tray ('--MonitorID="{0}" --Set={1}' -f $m.ID,$value))}
+ else{[void][DesktopDdc]::Query($m.ID,$value,$false)}
+}
+
+$driverFile=Join-Path $root 'driver.txt'
+$driver=if((Test-Path $driverFile) -and (Get-Content $driverFile -First 1) -eq 'Twinkle'){'Twinkle'}else{'Direct'}
 function Get-Target($inputLevel,$p){
     if($p.Min -gt $p.Max){throw 'Minimum exceeds maximum.'}
+    $g=if($null -eq $p.Gamma){1.0}else{[double]$p.Gamma}
+    if($g -lt 0.2 -or $g -gt 3){throw 'Invalid exponent'}
+    $inputLevel=100.0*[Math]::Pow([Math]::Max(0.0,[Math]::Min(1.0,$inputLevel/100.0)),$g)
     $n=if($p.Lock){$p.Fixed}else{[Math]::Round($inputLevel*$p.Ratio/100.0+$p.Offset,[MidpointRounding]::AwayFromZero)}
     [int][Math]::Max([double]$p.Min,[Math]::Min([double]$p.Max,[double]$n))
 }
@@ -43,11 +122,16 @@ function Panel-Level {
     if($panel){return [int]$panel.CurrentBrightness}
 }
 function Default-Profile($id){
-    [pscustomobject]@{ID=$id;Enabled=$false;Ratio=75;Offset=0;Min=0;Max=100;Lock=$false;Fixed=40;Threshold=1}
+    [pscustomobject]@{ID=$id;Enabled=$false;Ratio=75;Offset=0;Min=0;Max=100;Lock=$false;Fixed=40;Threshold=1;Gamma=1.0}
 }
 if($SelfTest){
     $p=Default-Profile 'test'
     if((Get-Target 70 $p) -ne 53){throw 'rounding'}
+    $p.Gamma=2.0
+    if((Get-Target 50 $p) -ne 19){throw 'curve'}
+    $p.Gamma=0.5
+    if((Get-Target 25 $p) -ne 38){throw 'square root'}
+    $p.Gamma=1.0
     $p.Min=15;$p.Max=60;$p.Offset=-5
     if((Get-Target 0 $p) -ne 15 -or (Get-Target 100 $p) -ne 60 -or (Get-Target 40 $p) -ne 25){throw 'bounds'}
     $p.Lock=$true;$p.Fixed=90
@@ -58,18 +142,19 @@ if($SelfTest){
     try{Get-Target 1 $p}catch{$caught=$true}
     if(!$caught){throw 'invalid range'}
     if(@(Read-Monitors ("MonitorID: SAMPLE"+[Environment]::NewLine+"Name: Test"+[Environment]::NewLine+"Brightness: 42"+[Environment]::NewLine+"Type: ddcci")).Count -ne 1){throw 'parse'}
-    'PASS: rounding, bounds, offset, fixed mode, invalid range, monitor parser'
+    'PASS: curve, rounding, bounds, offset, fixed mode, invalid range, monitor parser'
     exit
 }
 New-Item -ItemType Directory -Force $root | Out-Null
+$savedDriver=$driver
 $profiles=@{}
 if(Test-Path $config){
-    foreach($p in (Get-Content -LiteralPath $config -Raw -Encoding UTF8 | ConvertFrom-Json)){$profiles[$p.ID]=$p}
+    foreach($p in (Get-Content -LiteralPath $config -Raw -Encoding UTF8 | ConvertFrom-Json)){if($null -eq $p.Gamma){$p|Add-Member NoteProperty Gamma 1.0};$profiles[$p.ID]=$p}
 }
 function Profile($id){if(!$profiles.ContainsKey($id)){$profiles[$id]=Default-Profile $id};$profiles[$id]}
 if($MigrateLocal){
     if(Test-Path $config){throw 'Profiles already exist.'}
-    $monitors=@(Read-Monitors (Invoke-Tray '--List'))
+    $monitors=@(Get-Displays)
     if($monitors.Count -ne 1){throw 'Expected one DDC/CI display.'}
     $p=Profile $monitors[0].ID
     $p.Enabled=$true
@@ -79,7 +164,7 @@ if($MigrateLocal){
 }
 if($Preview){
     $level=Panel-Level
-    foreach($m in (Read-Monitors (Invoke-Tray '--List'))){
+    foreach($m in (Get-Displays)){
         $p=Profile $m.ID
         "$($m.Name) actual=$($m.Level) panel=$level target=$(Get-Target $level $p) enabled=$($p.Enabled)"
     }
@@ -97,7 +182,7 @@ if(!$created -and !$TestUI){
 }
 $form=New-Object Windows.Forms.Form
 $form.Text='Adaptive Brightness Sync'
-$form.ClientSize=[Drawing.Size]::new(480,535)
+$form.ClientSize=[Drawing.Size]::new(480,620)
 $form.StartPosition='CenterScreen'
 $form.FormBorderStyle='FixedDialog'
 $form.MaximizeBox=$false
@@ -124,22 +209,29 @@ foreach($field in @(
     @('Min','Minimum  最低亮度',0,100),
     @('Max','Maximum  最高亮度',0,100),
     @('Fixed','Fixed brightness  锁定值',0,100),
+    @('Gamma','Curve exponent  曲线指数',0,3),
     @('Threshold','Minimum change  最小变化量',1,20)
 )){
     $y=94+$i*40
     [void](Widget Label $field[1] 20 ($y+4) 310)
     $n=Widget NumericUpDown '' 342 $y 116
     $n.Minimum=$field[2];$n.Maximum=$field[3]
+    if($field[0] -eq 'Gamma'){$n.DecimalPlaces=2;$n.Increment=0.05;$n.Minimum=0.2;$n.Value=1}
     $inputs[$field[0]]=$n
     $i++
 }
-$auto=Widget CheckBox 'Start at sign-in  登录时启动' 18 330 420
+[void](Widget Label 'Control method  控制方式' 20 377 218)
+$backend=Widget ComboBox '' 239 373 220
+$backend.DropDownStyle='DropDownList'
+[void]$backend.Items.AddRange([object[]]@('Direct DDC/CI  直连','Twinkle Tray'))
+$backend.SelectedIndex=[int]($driver -eq 'Twinkle')
+$auto=Widget CheckBox 'Start at sign-in  登录时启动' 18 410 420
 $auto.Checked=Test-Path $startup
-$sample=Widget Label '' 18 366 450 42
-$status=Widget Label '' 18 410 450 54
-$apply=Widget Button 'Save  保存' 18 473 132 40
-$pause=Widget Button 'Pause  暂停' 160 473 145 40
-$quit=Widget Button 'Exit  退出' 315 473 145 40
+$sample=Widget Label '' 18 446 450 42
+$status=Widget Label '' 18 490 450 54
+$apply=Widget Button 'Save  保存' 18 553 132 40
+$pause=Widget Button 'Pause  暂停' 160 553 145 40
+$quit=Widget Button 'Exit  退出' 315 553 145 40
 $state=@{Displays=@();Level=$null;Paused=$false;Reading=$false;Exit=$false;Last=$null;Next=[datetime]::MinValue;Busy=$false}
 function Selected {
     if($combo.SelectedIndex -ge 0){$state.Displays[$combo.SelectedIndex]}
@@ -150,13 +242,13 @@ function Draft {
     $p=Default-Profile $m.ID
     $p.Enabled=$enabled.Checked
     $p.Lock=$locked.Checked
-    foreach($k in $inputs.Keys){$p.$k=[int]$inputs[$k].Value}
+    foreach($k in $inputs.Keys){$p.$k=if($k -eq 'Gamma'){[double]$inputs[$k].Value}else{[int]$inputs[$k].Value}}
     $p
 }
 function Show-Calculation {
     if($state.Reading){return}
     $inputs.Fixed.Enabled=$locked.Checked
-    $inputs.Offset.Enabled=$inputs.Ratio.Enabled=!$locked.Checked
+    $inputs.Gamma.Enabled=$inputs.Offset.Enabled=$inputs.Ratio.Enabled=!$locked.Checked
     $p=Draft
     if(!$p){$sample.Text='No DDC/CI monitor  未找到外接屏幕';return}
     if($p.Min -gt $p.Max){$sample.Text='Minimum > maximum  最低值不能超过最高值';return}
@@ -182,7 +274,7 @@ function Tick-Sync {
         if($state.Next -gt [datetime]::UtcNow -and $state.Level -eq $state.Last){return}
         $state.Last=$state.Level
         $state.Next=[datetime]::UtcNow.AddSeconds(15)
-        $list=@(Read-Monitors (Invoke-Tray '--List'))
+        $list=@(Get-Displays)
         $old=(Selected).ID
         if(($state.Displays.ID -join ',') -ne ($list.ID -join ',')){
             $combo.Items.Clear()
@@ -198,12 +290,12 @@ function Tick-Sync {
         $messages=@()
         foreach($m in $list){
             $p=Profile $m.ID
-            if(!$p.Enabled -or $state.Paused -or $TestUI){continue}
+            if(!$p.Enabled -or $state.Paused -or $TestUI -or ($driver -ne $savedDriver)){continue}
             if(!$p.Lock -and $null -eq $state.Level){continue}
             $dest=Get-Target $state.Level $p
             $diff=[Math]::Abs($m.Level-$dest)
             if($diff -and ($p.Lock -or $diff -ge $p.Threshold -or $m.Level -lt $p.Min -or $m.Level -gt $p.Max)){
-                [void](Invoke-Tray ('--MonitorID="{0}" --Set={1}' -f $m.ID,$dest))
+                Set-Level $m $dest
             }
             $messages+="$($m.Name) $dest%"
         }
@@ -233,6 +325,8 @@ $apply.Add_Click({
             Move-Item -LiteralPath "$config.tmp" -Destination $config -Force
         }
         Set-Login
+        $script:savedDriver=$script:driver
+        [IO.File]::WriteAllText($driverFile,$script:driver)
         $state.Next=[datetime]::MinValue
         Tick-Sync
     }catch{[void][Windows.Forms.MessageBox]::Show($_.Exception.Message)}
@@ -258,6 +352,11 @@ $form.Add_FormClosing({param($sender,$e) if(!$state.Exit -and $e.CloseReason -eq
 $combo.Add_SelectedIndexChanged({Load-Profile})
 $locked.Add_CheckedChanged({Show-Calculation})
 foreach($n in $inputs.Values){$n.Add_ValueChanged({Show-Calculation})}
+$backend.Add_SelectedIndexChanged({
+    $script:driver=if($backend.SelectedIndex -eq 1){'Twinkle'}else{'Direct'}
+    $state.Displays=@();$combo.Items.Clear()
+    $state.Next=[datetime]::MinValue;Tick-Sync
+})
 $refresh.Add_Click({$state.Next=[datetime]::MinValue;Tick-Sync})
 $timer=New-Object Windows.Forms.Timer
 $timer.Interval=3000
@@ -281,5 +380,3 @@ try{
     if($created){$mutex.ReleaseMutex()}
     $mutex.Dispose()
 }
-
-
