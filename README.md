@@ -1,8 +1,10 @@
 # Adaptive Brightness Sync
 
-Follow a laptop's automatic brightness on an external DDC/CI display, or hold a fixed level. Each monitor has its own profile. The app reads the Windows WMI panel level and sends commands through **[Twinkle Tray](https://github.com/xanderfrangos/twinkle-tray)**.
+When your laptop dims at night, your external monitors can dim with it. Set each display to follow at a different ratio, stay within a comfortable range, or hold a fixed brightness. For example, at 75% with no offset, a laptop setting of 70 gives an external setting of 53.
 
-**[Download ZIP](https://github.com/OzakiKoyo/adaptive-brightness-sync/releases/latest)** · **[简体中文](#简体中文)**
+Requires Windows 11, a laptop panel that reports brightness through WMI, **[Twinkle Tray](https://github.com/xanderfrangos/twinkle-tray)** and a DDC/CI monitor.
+
+**[Download ZIP](https://github.com/ZhongTianyang0915/adaptive-brightness-sync/releases/latest)** · **[简体中文](#简体中文)**
 
 1. Start Twinkle Tray on Windows 11. Enable DDC/CI on the monitor and check that you can change it manually. Tested with the desktop installer version 1.17.2. For a custom install, set TWINKLE_TRAY_PATH to the full executable path.
 2. Extract the ZIP and double-click Install.cmd. Open **Adaptive Brightness Sync** from Start. Select a display, enable sync and choose Save. A fresh install leaves every monitor disabled until you opt in.
@@ -22,10 +24,12 @@ Profiles live under %LOCALAPPDATA%\AdaptiveBrightnessSync. To remove the app, di
 
 ## 简体中文
 
-让支持 DDC/CI 的外接显示器跟随笔记本自动调节亮度，或锁定在指定值。每台显示器单独保存配置。通过 Windows WMI 读取内置屏幕亮度，通过 **[Twinkle Tray](https://github.com/xanderfrangos/twinkle-tray)** 控制外接显示器。
+晚上笔记本自动调暗了，外接显示器却还很亮？让每台显示器按自己的比例跟随笔记本，设置亮度上下限，或锁定在固定值。例如，比例设为 75%、偏移为 0 时，笔记本亮度为 70，外接屏就会调到 53。
+
+需要 Windows 11、能通过 WMI 读取亮度的笔记本内屏、**[Twinkle Tray](https://github.com/xanderfrangos/twinkle-tray)** 和支持 DDC/CI 的外接显示器。
 
 1. 在 Windows 11 上启动 Twinkle Tray，在显示器菜单中打开 DDC/CI，确认能手动调节。已测试桌面安装版 1.17.2。自定义安装位置可将 TWINKLE_TRAY_PATH 环境变量设为程序完整路径。
-2. **[下载](https://github.com/OzakiKoyo/adaptive-brightness-sync/releases/latest)** 并解压，双击 Install.cmd。从开始菜单打开 Adaptive Brightness Sync，选择显示器，勾选同步并保存。新安装默认不接管任何显示器。
+2. **[下载](https://github.com/ZhongTianyang0915/adaptive-brightness-sync/releases/latest)** 并解压，双击 Install.cmd。从开始菜单打开 Adaptive Brightness Sync，选择显示器，勾选同步并保存。新安装默认不接管任何显示器。
 3. 切换显示器前请保存。关闭窗口后程序驻留系统托盘，双击图标或重新启动快捷方式即可打开设置。暂停可暂时停止调节，退出会关闭程序。
 
 | 设置 | 效果 |
